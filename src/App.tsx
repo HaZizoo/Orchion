@@ -6,7 +6,7 @@ import { MessageList } from './components/MessageList'
 import { Sidebar } from './components/Sidebar'
 import { MOCK_MODEL } from './data/mockSessions'
 import { describeApiError } from './services/api'
-import { isAbortError, streamChatResponse } from './services/chatTransport'
+import { isAbortError, streamChatResponse, type ChatHistoryMessage } from './services/chatTransport'
 import {
   createSession,
   deleteSession,
@@ -305,19 +305,22 @@ function App() {
     controllers.current.get(sessionId)?.abort()
   }
 
-  function handleSend(rawContent: string) {
-    const content = rawContent.trim()
-    const sessionId = activeSessionId
-    if (!content || controllers.current.has(sessionId)) return
-
+  function historyFor(messages: Message[]): ChatHistoryMessage[] {
     // The model needs the thread itself, otherwise /summarize has nothing to read.
-    const history = activeSession.messages
+    return messages
       .filter((message) => message.content.trim().length > 0)
       .map((message) => ({
         role: message.role === 'user' ? ('user' as const) : ('assistant' as const),
         content: message.content,
       }))
+  }
 
+  function handleSend(rawContent: string) {
+    const content = rawContent.trim()
+    const sessionId = activeSessionId
+    if (!content || controllers.current.has(sessionId)) return
+
+    const history = historyFor(activeSession.messages)
     const timestamp = currentTime()
     const userMessage: Message = {
       id: createId(),
@@ -326,21 +329,67 @@ function App() {
       timestamp,
       status: 'complete',
     }
+
+    patchSession(sessionId, (session) => ({
+      ...session,
+      updatedAt: timestamp,
+      title: session.messages.length === 0 ? deriveTitle(content) : session.title,
+      messages: [...session.messages, userMessage],
+    }))
+
+    runAssistantTurn(sessionId, content, history)
+  }
+
+  /**
+   * Replays the prompt behind a failed or stopped assistant row, so a broken
+   * stream or tool card never leaves the thread without a way forward.
+   */
+  function handleRetry(sessionId: string, messageId: string) {
+    if (controllers.current.has(sessionId)) return
+
+    const session = sessions.find((entry) => entry.id === sessionId)
+    if (!session) return
+
+    const index = session.messages.findIndex((message) => message.id === messageId)
+    if (index < 0) return
+
+    let promptIndex = -1
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const candidate = session.messages[cursor]
+      if (candidate.role === 'user' && candidate.content.trim().length > 0) {
+        promptIndex = cursor
+        break
+      }
+    }
+    if (promptIndex < 0) return
+
+    const prompt = session.messages[promptIndex].content.trim()
+    const remaining = session.messages.filter((message) => message.id !== messageId)
+    // History stops before the prompt: it is re-sent as `prompt`, and passing it
+    // through history as well would double it in the model context and in every
+    // tool that scans the thread.
+    const history = historyFor(session.messages.slice(0, promptIndex))
+
+    patchSession(sessionId, (entry) => ({ ...entry, messages: remaining }))
+    runAssistantTurn(sessionId, prompt, history)
+  }
+
+  /** Appends a fresh assistant row, then streams one turn into it. */
+  function runAssistantTurn(sessionId: string, prompt: string, history: ChatHistoryMessage[]) {
     // The assistant row exists before the first event, so the stream renders
     // into a stable id instead of replacing an element on every token.
     const agentMessage: Message = {
       id: createId(),
       role: 'agent',
       content: '',
-      timestamp,
+      timestamp: currentTime(),
       status: 'streaming',
     }
 
     patchSession(sessionId, (session) => ({
       ...session,
-      updatedAt: timestamp,
-      title: session.messages.length === 0 ? deriveTitle(content) : session.title,
-      messages: [...session.messages, userMessage, agentMessage],
+      updatedAt: agentMessage.timestamp,
+      messages: [...session.messages, agentMessage],
     }))
 
     const controller = new AbortController()
@@ -350,9 +399,10 @@ function App() {
     )
 
     void (async () => {
+      let settled = false
       try {
         for await (const event of streamChatResponse({
-          prompt: content,
+          prompt,
           sessionId,
           history,
           signal: controller.signal,
@@ -395,6 +445,7 @@ function App() {
               break
 
             case 'done':
+              settled = true
               patchMessage(sessionId, agentMessage.id, (message) => ({
                 ...message,
                 status: 'complete',
@@ -404,10 +455,13 @@ function App() {
           }
         }
 
-        // Defensive: a generator that ends without `done` must not stay "streaming".
-        patchMessage(sessionId, agentMessage.id, (message) =>
-          message.status === 'streaming' ? { ...message, status: 'complete' } : message,
-        )
+        // Defensive: a stream that closes without `done` never settled, so the
+        // turn is marked failed rather than silently looking complete.
+        if (!settled) {
+          patchMessage(sessionId, agentMessage.id, (message) =>
+            message.status === 'streaming' ? { ...message, status: 'error' } : message,
+          )
+        }
       } catch (error) {
         const aborted = isAbortError(error) || controller.signal.aborted
         patchMessage(sessionId, agentMessage.id, (message) => ({
@@ -455,7 +509,10 @@ function App() {
 
         <div className="flex min-h-0 flex-1">
           <section aria-label="Conversation" className="flex min-w-0 flex-1 flex-col">
-            <MessageList messages={activeSession.messages} />
+            <MessageList
+              messages={activeSession.messages}
+              onRetry={(messageId) => handleRetry(activeSession.id, messageId)}
+            />
             <ChatInput
               ref={composerRef}
               onSend={handleSend}
