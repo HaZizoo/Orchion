@@ -12,6 +12,7 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "lint": "oxlint",
+    "test": "node --test server/tools/index.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

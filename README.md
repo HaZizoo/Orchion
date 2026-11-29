@@ -4,6 +4,28 @@ A real-time chat workspace for a task-executing AI agent — built for developer
 
 Orchion is a React 19 client plus an Express 5 API. The model key lives only on the server, slash commands execute real tools that inspect the stored transcript (and the npm registry), and every thread is persisted to MongoDB against an authenticated user.
 
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white) ![Express](https://img.shields.io/badge/Express-5-000000?logo=express) ![MongoDB](https://img.shields.io/badge/MongoDB-8-47A248?logo=mongodb&logoColor=white)
+
+## Visual Preview
+
+The workspace shows streamed agent output alongside structured artifacts produced by transcript tools.
+
+![Orchion agent workspace](docs/screenshots/agent-workspace.png)
+
+## System Architecture
+
+```mermaid
+flowchart LR
+  B[Browser] --> R[React client]
+  R --> E[Express API]
+  E --> M[(MongoDB)]
+  E --> T[Transcript tools]
+  T --> N[npm registry]
+  E --> G[Groq SSE]
+```
+
+See the [interactive architecture map](docs/architecture.html). The client sees a single SSE transport while the API keeps model credentials and persistence controls server-side.
+
 ---
 
 ## Stack
