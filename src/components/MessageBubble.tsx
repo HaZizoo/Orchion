@@ -1,4 +1,4 @@
-import { ChevronDown, LoaderCircle, Sparkles, Wrench } from 'lucide-react'
+import { AlertTriangle, ChevronDown, LoaderCircle, RotateCw, Sparkles, Wrench } from 'lucide-react'
 import { useState } from 'react'
 import type { JsonRecord, Message, ToolExecution } from '../types'
 import { CopyButton } from './CopyButton'
@@ -21,17 +21,44 @@ function formatJson(value: JsonRecord | undefined): string {
   return value ? JSON.stringify(value, null, 2) : ''
 }
 
-function ToolExecutionCard({ tool }: { tool: ToolExecution }) {
+function RetryButton({
+  onRetry,
+  label,
+  ariaLabel,
+}: {
+  onRetry: () => void
+  label: string
+  ariaLabel: string
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onRetry}
+      aria-label={ariaLabel}
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-1 font-mono text-[10.5px] font-medium text-red-300 transition hover:bg-red-500/20 active:translate-y-px"
+    >
+      <RotateCw className="size-3" aria-hidden="true" />
+      {label}
+    </button>
+  )
+}
+
+function ToolExecutionCard({ tool, onRetry }: { tool: ToolExecution; onRetry?: () => void }) {
   // The card mounts during `tool_start`, so it opens for the running state and
   // stays open once the payload settles. `setIsOpen` only comes from the toggle.
   const [isOpen, setIsOpen] = useState(tool.status === 'running')
   const status = TOOL_STATUS[tool.status]
   const isRunning = tool.status === 'running'
+  const isUnsettled = tool.status === 'failed' || tool.status === 'cancelled'
   const inputJson = formatJson(tool.input)
   const outputJson = formatJson(tool.output)
 
   return (
-    <div className="mt-2 overflow-hidden rounded-xl border border-line bg-void/50">
+    <div
+      className={`mt-2 overflow-hidden rounded-xl border bg-void/50 ${
+        isUnsettled ? 'border-red-500/30' : 'border-line'
+      }`}
+    >
       <button
         type="button"
         onClick={() => setIsOpen((open) => !open)}
@@ -41,6 +68,8 @@ function ToolExecutionCard({ tool }: { tool: ToolExecution }) {
         <span className="grid size-6 shrink-0 place-items-center rounded-md border border-line bg-raised">
           {isRunning ? (
             <LoaderCircle className="size-3 animate-spin text-accent-soft" aria-hidden="true" />
+          ) : isUnsettled ? (
+            <AlertTriangle className="size-3 text-red-400" aria-hidden="true" />
           ) : (
             <Wrench className="size-3 text-accent-soft" aria-hidden="true" />
           )}
@@ -66,6 +95,29 @@ function ToolExecutionCard({ tool }: { tool: ToolExecution }) {
           aria-hidden="true"
         />
       </button>
+
+      {isUnsettled && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-red-500/20 bg-red-500/[0.06] px-3 py-2">
+          <p
+            role="status"
+            className="flex min-w-0 items-center gap-1.5 text-[11px] leading-relaxed text-ink-soft"
+          >
+            <AlertTriangle className="size-3 shrink-0 text-red-400" aria-hidden="true" />
+            <span className="min-w-0">
+              {tool.status === 'failed'
+                ? 'This tool did not return a result — no artifact was written.'
+                : 'This tool was cancelled before it returned a result.'}
+            </span>
+          </p>
+          {onRetry && (
+            <RetryButton
+              onRetry={onRetry}
+              label="Retry turn"
+              ariaLabel={`Retry the turn that ran ${tool.action}`}
+            />
+          )}
+        </div>
+      )}
 
       {isOpen && (
         <div className="space-y-2.5 border-t border-line bg-black/25 px-3 py-3">
@@ -105,13 +157,26 @@ function ToolExecutionCard({ tool }: { tool: ToolExecution }) {
               awaiting tool result…
             </p>
           )}
+
+          {!inputJson && !outputJson && !isRunning && !isUnsettled && !tool.summary && (
+            <p className="font-mono text-[10.5px] text-ink-dim">
+              No payload was captured for this action.
+            </p>
+          )}
         </div>
       )}
     </div>
   )
 }
 
-export function MessageBubble({ message }: { message: Message }) {
+export function MessageBubble({
+  message,
+  onRetry,
+}: {
+  message: Message
+  /** Present when the caller supports replaying the prompt. */
+  onRetry?: () => void
+}) {
   if (message.role === 'user') {
     return (
       <li className="flex justify-end animate-fade-up">
@@ -132,6 +197,7 @@ export function MessageBubble({ message }: { message: Message }) {
 
   const statusMeta = message.status === 'complete' ? null : MESSAGE_STATUS[message.status]
   const isEmpty = message.content.trim() === ''
+  const isUnsettled = message.status === 'error' || message.status === 'stopped'
 
   return (
     <li className="flex gap-3 animate-fade-up">
@@ -178,7 +244,36 @@ export function MessageBubble({ message }: { message: Message }) {
           )}
         </div>
 
-        {message.tool && <ToolExecutionCard tool={message.tool} />}
+        {isUnsettled && (
+          <div
+            className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+              message.status === 'error'
+                ? 'border-red-500/30 bg-red-500/[0.06]'
+                : 'border-amber-400/25 bg-amber-400/[0.06]'
+            }`}
+          >
+            <p role="status" className="min-w-0 text-[11.5px] leading-relaxed text-ink-dim">
+              {message.status === 'error'
+                ? 'This reply did not finish. Your prompt is still in the thread, so you can replay it.'
+                : 'You stopped this reply. Replay it to get a complete answer.'}
+            </p>
+            {onRetry && (
+              <RetryButton
+                onRetry={onRetry}
+                label={message.status === 'error' ? 'Retry reply' : 'Replay prompt'}
+                ariaLabel={
+                  message.status === 'error' ? 'Retry this failed reply' : 'Replay this stopped prompt'
+                }
+              />
+            )}
+          </div>
+        )}
+
+        {/* Only a turn that never settled may offer a card-level retry: retiring a
+            failed tool inside a completed turn would delete that turn's answer. */}
+        {message.tool && (
+          <ToolExecutionCard tool={message.tool} onRetry={isUnsettled ? onRetry : undefined} />
+        )}
       </div>
     </li>
   )

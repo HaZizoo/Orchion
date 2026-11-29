@@ -11,9 +11,11 @@ const SUGGESTIONS = [
 
 interface MessageListProps {
   messages: Message[]
+  /** Replays the prompt behind a failed or stopped reply. */
+  onRetry?: (messageId: string) => void
 }
 
-export function MessageList({ messages }: MessageListProps) {
+export function MessageList({ messages, onRetry }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const isPinned = useRef(true)
@@ -73,7 +75,11 @@ export function MessageList({ messages }: MessageListProps) {
         ) : (
           <ul className="space-y-6" role="log" aria-label="Conversation">
             {messages.map((message) => (
-              <MessageBubble key={message.id} message={message} />
+              <MessageBubble
+                key={message.id}
+                message={message}
+                onRetry={onRetry ? () => onRetry(message.id) : undefined}
+              />
             ))}
           </ul>
         )}
